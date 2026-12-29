@@ -7,6 +7,7 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addTitles } from './titles.mjs';
 
 const HERE = new URL('./', import.meta.url);
 const STATE = /<script id="__FRONTITY_CONNECT_STATE__"[^>]*>([\s\S]*?)<\/script>/;
@@ -149,6 +150,7 @@ export function mergeFeeds(feeds) {
 async function main() {
     const old = mergeFeeds(await Promise.all(process.argv.slice(2).map(readOld)));
     const { feed, errors } = await buildFeed(await readAuthors(), old);
+    await addTitles(feed);
 
     errors.forEach((line) => console.warn('пропущен', line));
     // Пустую ленту не публикуем: пусть на хостинге останется прошлая рабочая

@@ -148,7 +148,13 @@
                     width: clip.width,
                     height: clip.height,
                     cover: link(clip.cover),
-                    src: link(clip.src)
+                    src: link(clip.src),
+                    film: clip.film && clip.film.title ? {
+                        title: String(clip.film.title),
+                        original: String(clip.film.original || ''),
+                        year: parseInt(clip.film.year, 10) || 0,
+                        kind: clip.film.kind === 'tv' ? 'tv' : 'movie'
+                    } : null
                 });
             });
 
@@ -417,6 +423,8 @@
             var whole = normal(name);
             var plain = normal(guess.title);
 
+            // Названия иероглифами normal() стирает целиком, их сверяем как есть
+            if (name && name === guess.title) return 2;
             if (!whole) return 0;
             if (whole === plain) return 2;
 
@@ -511,9 +519,16 @@
             });
         }
 
+        /** Фильм, который узнан заранее: ищем по оригинальному названию, у него меньше тёзок, потом по русскому */
+        function filmGuesses(film) {
+            return [film.original, film.title].filter(Boolean).map(function (title) {
+                return { title: title, kind: film.kind, year: film.year, weight: 5 };
+            });
+        }
+
         /** done(фильм или null, название для поиска вручную) */
         function find(clip, done) {
-            var guesses = guessTitles(clip.text);
+            var guesses = clip.film ? filmGuesses(clip.film) : guessTitles(clip.text);
             var hint = guesses.length && guesses[0].weight ? guesses[0].title : '';
 
             (function next(index) {

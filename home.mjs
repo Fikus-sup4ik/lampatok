@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buildFeed, readAuthors } from './feed.mjs';
+import { addTitles } from './titles.mjs';
 
 const HERE = fileURLToPath(new URL('./', import.meta.url));
 const MIN_CLIPS = 20;
@@ -19,9 +20,8 @@ function log(text) {
     writeFileSync(new URL('home.log', import.meta.url), `${new Date().toLocaleString('ru')} ${text}\n`, { flag: 'a' });
 }
 
-try {
-    const { feed, errors } = await buildFeed(await readAuthors());
-    if (feed.clips.length < MIN_CLIPS) throw new Error(`роликов всего ${feed.clips.length}: ${errors[0] ?? ''}`);
+async function send(feed) {
+    await addTitles(feed);
 
     // Коммит собираем в обход рабочей папки, чтобы не задеть файлы и текущую ветку
     const blob = run('git', ['hash-object', '-w', '--stdin'], JSON.stringify(feed));
@@ -30,7 +30,13 @@ try {
 
     run('git', ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--force', 'origin', `${commit}:refs/heads/feed`]);
     run('gh', ['workflow', 'run', 'feed.yml', '--ref', 'main']);
+}
 
+try {
+    const { feed, errors } = await buildFeed(await readAuthors());
+    if (feed.clips.length < MIN_CLIPS) throw new Error(`роликов всего ${feed.clips.length}: ${errors[0] ?? ''}`);
+
+    await send(feed);
     log(`отправлено: ${feed.clips.length} роликов от ${Object.keys(feed.authors).length} авторов${errors.length ? `, пропущено ${errors.length}` : ''}`);
 } catch (error) {
     log(`не получилось: ${error.stderr || error.message}`);
