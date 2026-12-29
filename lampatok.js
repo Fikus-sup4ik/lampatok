@@ -147,6 +147,7 @@
                     text: String(clip.text || ''),
                     width: clip.width,
                     height: clip.height,
+                    views: parseInt(clip.views, 10) || 0,
                     cover: link(clip.cover),
                     src: link(clip.src),
                     film: clip.film && clip.film.title ? {
@@ -198,6 +199,9 @@
         };
     })();
 
+    /** Порядок ленты, первый стоит по умолчанию */
+    var ORDERS = ['popular', 'new', 'mixed'];
+
     /** Перемешивает ролики так, чтобы один автор не шёл два раза подряд */
     function shuffle(clips) {
         var piles = Object.create(null);
@@ -239,6 +243,35 @@
         return result;
     }
 
+    /** Номера роликов TikTok растут со временем. Для Number они велики, сравниваем как строки */
+    function newer(a, b) {
+        if (a.id.length !== b.id.length) return b.id.length - a.id.length;
+
+        return a.id === b.id ? 0 : a.id < b.id ? 1 : -1;
+    }
+
+    /** Расставляет по выбранному порядку, но один автор по возможности не идёт два раза подряд */
+    function arrange(clips) {
+        var order = Lampa.Storage.field(ID + '_order');
+
+        if (order === 'mixed') return shuffle(clips);
+
+        var rest = clips.slice().sort(function (a, b) {
+            return (order === 'new' ? 0 : b.views - a.views) || newer(a, b);
+        });
+        var result = [];
+
+        while (rest.length) {
+            var index = 0;
+
+            while (result.length && index < rest.length && rest[index].author === result[result.length - 1].author) index++;
+
+            result.push(rest.splice(index < rest.length ? index : 0, 1)[0]);
+        }
+
+        return result;
+    }
+
     /** Сначала то, чего зритель ещё не видел */
     function mix(clips) {
         var seen = recallList('seen');
@@ -247,9 +280,9 @@
             return seen.indexOf(clip.id) >= 0;
         }
 
-        return shuffle(clips.filter(function (clip) {
+        return arrange(clips.filter(function (clip) {
             return !isSeen(clip);
-        })).concat(shuffle(clips.filter(isSeen)));
+        })).concat(arrange(clips.filter(isSeen)));
     }
 
     function markSeen(clip) {
@@ -881,7 +914,7 @@
 
     /**
      * Полноэкранная лента. Три слайда ходят по кругу: прошлый ролик, текущий и следующий.
-     * options: clips, more() отдаёт добавку к ленте, mode, title, close(), reload(), changed(clip), openMode(params)
+     * options: clips, more() отдаёт добавку к ленте, mode, title, close(), reload(), reorder(), changed(clip), openMode(params)
      */
     function Stage(options) {
         var self = this;
@@ -1469,6 +1502,8 @@
 
             hideHint();
 
+            if (!options.mode) items.push({ title: t('set_order'), subtitle: t('order_' + Lampa.Storage.field(ID + '_order')), run: chooseOrder });
+
             if (options.mode !== 'saved') items.push({ title: t('saved_list'), run: function () {
                 options.openMode({ mode: 'saved', title: t('saved_list') });
             } });
@@ -1500,6 +1535,25 @@
                 onSelect: function (item) {
                     backToStage();
                     item.run();
+                },
+                onBack: backToStage
+            });
+        }
+
+        function chooseOrder() {
+            var now = Lampa.Storage.field(ID + '_order');
+
+            Lampa.Select.show({
+                title: t('set_order'),
+                items: ORDERS.map(function (order) {
+                    return { title: t('order_' + order), order: order, selected: order === now };
+                }),
+                onSelect: function (item) {
+                    backToStage();
+                    if (item.order === now) return;
+
+                    remember('order', item.order);
+                    options.reorder();
                 },
                 onBack: backToStage
             });
@@ -2038,6 +2092,10 @@
                     object.clip = clip.id;
                 },
                 reload: reload,
+                reorder: function () {
+                    object.clip = '';
+                    restart();
+                },
                 openMode: function (params) {
                     params.component = ID;
                     params.url = '';
@@ -2066,6 +2124,10 @@
 
         function reload() {
             Catalog.forget();
+            restart();
+        }
+
+        function restart() {
             stage.destroy();
             stage = null;
             request();
@@ -2182,7 +2244,19 @@
     }
 
     function addSettings() {
+        var orders = {};
+
+        ORDERS.forEach(function (order) {
+            orders[order] = t('order_' + order);
+        });
+
         Lampa.SettingsApi.addComponent({ component: ID, name: NAME, icon: ICONS.app });
+
+        Lampa.SettingsApi.addParam({
+            component: ID,
+            param: { name: ID + '_order', type: 'select', values: orders, 'default': ORDERS[0] },
+            field: { name: t('set_order'), description: t('set_order_about') }
+        });
 
         Lampa.SettingsApi.addParam({
             component: ID,
@@ -2257,6 +2331,11 @@
             after_next: ['Включать следующий', 'Вмикати наступний', 'Play the next one'],
             after_repeat: ['Повторять этот же', 'Повторювати цей самий', 'Repeat the same one'],
             set_after: ['Когда ролик закончился', 'Коли ролик закінчився', 'When a clip ends'],
+            set_order: ['Порядок роликов', 'Порядок роликів', 'Clip order'],
+            set_order_about: ['Уже просмотренные ролики всегда идут в конце', 'Уже переглянуті ролики завжди йдуть у кінці', 'Clips you have already seen always come last'],
+            order_popular: ['Сначала популярные', 'Спочатку популярні', 'Most popular first'],
+            order_new: ['Сначала новые', 'Спочатку нові', 'Newest first'],
+            order_mixed: ['Вперемешку', 'Упереміш', 'Shuffled'],
             set_show: ['Какие ролики показывать', 'Які ролики показувати', 'Clips to show'],
             set_show_about: ['Если автор не написал название фильма, карточки у ролика не будет', 'Якщо автор не написав назву фільму, картки біля ролика не буде', 'A clip has no film card when its author did not name the film'],
             show_known: ['Только с карточкой фильма', 'Лише з карткою фільму', 'Only with a film card'],
