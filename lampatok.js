@@ -18,7 +18,9 @@
     var FILM_RETRY = 3 * 24 * 60 * 60 * 1000;
     var SEEN_LIMIT = 600;
     var SAVED_LIMIT = 200;
-    var FILMS_LIMIT = 300;
+    var FILMS_LIMIT = 600;
+    var FILMS_WAIT = 8000;       // сколько ждать базу фильмов перед показом ленты
+    var FILMS_ENOUGH = 5;        // если узнали меньше, показываем все ролики
 
     var ICONS = {
         app: '<svg viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="11.5" y="4.5" width="15" height="29" rx="4.5" stroke="currentColor" stroke-width="3"/><path d="M17 15v8c0 .7.8 1.1 1.3.7l5.3-4c.4-.3.4-1 0-1.3l-5.3-4c-.5-.5-1.3-.1-1.3.6z" fill="currentColor"/><path d="M6.4 12.2L3.2 10M5.6 19H2M6.4 25.8L3.2 28M31.6 12.2l3.2-2.2M32.4 19H36M31.6 25.8l3.2 2.2" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
@@ -509,22 +511,62 @@
             });
         }
 
-        return {
-            /** done(фильм или null, название для поиска вручную) */
-            find: function (clip, done) {
-                var guesses = guessTitles(clip.text);
-                var hint = guesses.length && guesses[0].weight ? guesses[0].title : '';
+        /** done(фильм или null, название для поиска вручную) */
+        function find(clip, done) {
+            var guesses = guessTitles(clip.text);
+            var hint = guesses.length && guesses[0].weight ? guesses[0].title : '';
 
-                (function next(index) {
-                    if (index >= Math.min(guesses.length, 3)) return done(null, hint);
+            (function next(index) {
+                if (index >= Math.min(guesses.length, 3)) return done(null, hint);
 
-                    check(guesses[index], function (film) {
-                        if (film) done(film, film.title);
-                        else next(index + 1);
-                    });
-                })(0);
+                check(guesses[index], function (film) {
+                    if (film) done(film, film.title);
+                    else next(index + 1);
+                });
+            })(0);
+        }
+
+        /**
+         * Ролики, где фильм известен. Ответы базы запоминаются, поэтому долго бывает только в первый раз.
+         * Если база молчит или почти никого не узнала, отдаёт все ролики: лента без карточек лучше пустой.
+         */
+        function onlyKnown(clips, done) {
+            var known = {};
+            var index = 0;
+            var busy = 0;
+            var timer = setTimeout(finish, FILMS_WAIT);
+
+            function finish() {
+                if (!timer) return;
+
+                clearTimeout(timer);
+                timer = 0;
+
+                var rest = clips.filter(function (clip) {
+                    return known[clip.id];
+                });
+
+                done(rest.length < Math.min(FILMS_ENOUGH, clips.length) ? clips : rest);
             }
-        };
+
+            function one(clip) {
+                busy++;
+                find(clip, function (film) {
+                    busy--;
+                    if (film) known[clip.id] = true;
+                    if (timer) next();
+                });
+            }
+
+            function next() {
+                while (busy < 8 && index < clips.length) one(clips[index++]);
+                if (!busy && index >= clips.length) finish();
+            }
+
+            next();
+        }
+
+        return { find: find, onlyKnown: onlyKnown };
     })();
 
     // ------------------------------------------------------------------ Проигрыватель
@@ -1998,6 +2040,15 @@
             });
         }
 
+        /** Без настройки «Все ролики» оставляем те, у которых есть карточка фильма. Сохранённое не трогаем */
+        function sift(feed, done) {
+            if (object.mode === 'saved' || Lampa.Storage.field(ID + '_show') === 'all') return done(feed);
+
+            Films.onlyKnown(feed.clips, function (clips) {
+                done({ clips: clips });
+            });
+        }
+
         function reload() {
             Catalog.forget();
             stage.destroy();
@@ -2011,9 +2062,13 @@
             Catalog.load(function (feed) {
                 if (destroyed) return;
 
-                build(feed);
-                self.activity.loader(false);
-                self.activity.toggle();
+                sift(feed, function (rest) {
+                    if (destroyed) return;
+
+                    build(rest);
+                    self.activity.loader(false);
+                    self.activity.toggle();
+                });
             }, function () {
                 if (destroyed) return;
 
@@ -2121,6 +2176,11 @@
         });
         Lampa.SettingsApi.addParam({
             component: ID,
+            param: { name: ID + '_show', type: 'select', values: { known: t('show_known'), all: t('show_all') }, 'default': 'known' },
+            field: { name: t('set_show'), description: t('set_show_about') }
+        });
+        Lampa.SettingsApi.addParam({
+            component: ID,
             param: { name: ID + '_authors', type: 'button' },
             field: { name: t('set_authors'), description: t('set_authors_about') },
             onChange: chooseAuthors
@@ -2182,6 +2242,10 @@
             after_next: ['Включать следующий', 'Вмикати наступний', 'Play the next one'],
             after_repeat: ['Повторять этот же', 'Повторювати цей самий', 'Repeat the same one'],
             set_after: ['Когда ролик закончился', 'Коли ролик закінчився', 'When a clip ends'],
+            set_show: ['Какие ролики показывать', 'Які ролики показувати', 'Clips to show'],
+            set_show_about: ['Если автор не написал название фильма, карточки у ролика не будет', 'Якщо автор не написав назву фільму, картки біля ролика не буде', 'A clip has no film card when its author did not name the film'],
+            show_known: ['Только с карточкой фильма', 'Лише з карткою фільму', 'Only with a film card'],
+            show_all: ['Все', 'Усі', 'All'],
             set_authors: ['Авторы', 'Автори', 'Authors'],
             set_authors_about: ['Чьи ролики показывать в ленте', 'Чиї ролики показувати у стрічці', 'Whose clips to show in the feed'],
             set_reset: ['Забыть просмотренное', 'Забути переглянуте', 'Forget watched clips'],
