@@ -2,7 +2,7 @@
 // Читает официальную страницу-встраивание TikTok (tiktok.com/embed/@автор):
 // там лежат последние 8–13 роликов автора вместе с обложками и ссылками на mp4.
 //
-//   node feed.mjs            собрать dist/ (плагин + feed.json) для размещения на хостинге
+//   node feed.mjs [адрес прошлой ленты]    собрать dist/ (плагин + feed.json) для размещения на хостинге
 
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -12,8 +12,10 @@ const HERE = new URL('./', import.meta.url);
 const STATE = /<script id="__FRONTITY_CONNECT_STATE__"[^>]*>([\s\S]*?)<\/script>/;
 const PARALLEL = 6;
 const MIN_CLIPS = 20;
+// Ссылки TikTok живут двое суток: ролики из прошлой ленты берём, пока им меньше полутора
+const KEEP = 36 * 3600;
 
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+class TooOften extends Error {}
 
 /** Достаёт автора и его ролики из HTML страницы-встраивания. */
 export function parseEmbed(html) {
@@ -45,27 +47,20 @@ export function parseEmbed(html) {
     };
 }
 
-async function loadAuthor(id, deadline, attempts = 2) {
+async function loadAuthor(id, attempts = 2) {
     try {
         const response = await fetch(`https://www.tiktok.com/embed/@${encodeURIComponent(id)}`, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36' },
             signal: AbortSignal.timeout(20_000),
         });
+        if (response.status === 429) throw new TooOften('TikTok просит не спрашивать так часто');
+        if (!response.ok) throw new Error(`TikTok ответил ${response.status}`);
 
-        if (response.status !== 429) {
-            if (!response.ok) throw new Error(`TikTok ответил ${response.status}`);
-            return parseEmbed(await response.text());
-        }
+        return parseEmbed(await response.text());
     } catch (error) {
-        if (attempts > 1) return loadAuthor(id, deadline, attempts - 1);
+        if (attempts > 1 && !(error instanceof TooOften)) return loadAuthor(id, attempts - 1);
         throw error;
     }
-
-    // 429: спрашиваем слишком часто. Пережидаем, пока есть время, иначе пропускаем автора
-    if (Date.now() > deadline) throw new Error('TikTok ответил 429');
-
-    await sleep(30_000);
-    return loadAuthor(id, deadline, attempts);
 }
 
 export async function readAuthors() {
@@ -73,39 +68,59 @@ export async function readAuthors() {
 }
 
 /**
- * Собирает ленту. Недоступные авторы пропускаются и попадают в errors.
- * slow: спрашивать по одному и пережидать отказы. Так собирает хостинг, где ленту никто не ждёт у экрана.
+ * Собирает ленту. Кого TikTok не отдал, те попадают в errors, а их ролики берутся из прошлой ленты old.
+ * Серверу GitHub TikTok отдаёт за раз не всех, поэтому первыми спрашиваем тех, кого не обновляли дольше.
  */
-export async function buildFeed(ids, slow = false) {
-    const deadline = slow ? Date.now() + 8 * 60_000 : 0;
-    const queue = [...new Set(ids)];
+export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
+    const now = Math.floor(Date.now() / 1000);
+    const updated = (id) => old.authors[id]?.updated ?? 0;
+    const queue = [...new Set(ids)].sort((a, b) => updated(a) - updated(b));
     const authors = {};
     const clips = [];
     const errors = [];
 
-    await Promise.all(Array.from({ length: slow ? 1 : PARALLEL }, async () => {
+    function skip(id, reason) {
+        const kept = now - updated(id) < KEEP;
+
+        errors.push(`@${id}: ${reason}${kept ? ', ролики взяты из прошлой ленты' : ''}`);
+        if (!kept) return;
+
+        authors[id] = old.authors[id];
+        clips.push(...old.clips.filter((clip) => clip.author === id));
+    }
+
+    await Promise.all(Array.from({ length: PARALLEL }, async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
             try {
-                const found = await loadAuthor(id, deadline);
-                authors[found.author.id] = { name: found.author.name, avatar: found.author.avatar };
+                const found = await loadAuthor(id);
+                authors[found.author.id] = { name: found.author.name, avatar: found.author.avatar, updated: now };
                 clips.push(...found.clips);
             } catch (error) {
-                errors.push(`@${id}: ${error.message}`);
+                skip(id, error.message);
+                // Дальше спрашивать бесполезно: откажут и остальным
+                if (error instanceof TooOften) queue.splice(0).forEach((rest) => skip(rest, 'не спрашивали'));
             }
-
-            if (slow) await sleep(3_000);
         }
     }));
 
     clips.sort((a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1));
 
-    return { feed: { version: 1, updated: Math.floor(Date.now() / 1000), authors, clips }, errors };
+    return { feed: { version: 1, updated: now, authors, clips }, errors };
+}
+
+async function readOld(url) {
+    try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+        if (response.ok) return await response.json();
+        console.warn(`прошлой ленты нет: ${response.status}`);
+    } catch (error) {
+        console.warn(`прошлая лента не открылась: ${error.message}`);
+    }
 }
 
 async function main() {
-    console.log('Собираю ленту, это займёт пару минут');
-
-    const { feed, errors } = await buildFeed(await readAuthors(), true);
+    const old = process.argv[2] ? await readOld(process.argv[2]) : undefined;
+    const { feed, errors } = await buildFeed(await readAuthors(), old);
 
     errors.forEach((line) => console.warn('пропущен', line));
     // Пустую ленту не публикуем: пусть на хостинге останется прошлая рабочая
