@@ -1066,18 +1066,21 @@
             var base = parseFloat(window.getComputedStyle(root).fontSize) || 16;
             var stage = Math.min(width, height * 0.75);
 
-            side = (width - stage) / 2 >= base * 17;
+            var space = (width - stage) / 2;
 
-            var em = side ? Math.max(base, height / 47) : Math.max(base, Math.min(16, width / 34));
+            // Сбоку должны поместиться постер и название, иначе всё ложится поверх ролика
+            side = space >= base * 20;
+
+            var em = side ? Math.max(base, Math.min(height / 47, space / 20)) : Math.max(base, Math.min(16, width / 34));
             var gap = em * 2;
-            var column = Math.min((width - stage) / 2 - gap - em * 2.5, em * 22);
+            var column = Math.min(space - gap - em * 2.5, em * 22);
 
             root.style.fontSize = em + 'px';
             root.classList.toggle('ltok--side', side);
             root.classList.toggle('ltok--over', !side);
 
             slides.forEach(function (slide) {
-                slide.info.style.left = side ? (width - stage) / 2 - gap - column + 'px' : '';
+                slide.info.style.left = side ? space - gap - column + 'px' : '';
                 slide.info.style.width = side ? column + 'px' : '';
                 slide.tools.style.left = side ? (width + stage) / 2 + gap + 'px' : '';
                 slide.tools.style.width = side ? column + 'px' : '';
@@ -1823,12 +1826,19 @@
             else wake('hidden');
         }
 
-        function resize() {
-            if (!visible) return;
-
+        function fit() {
             settle();
             measure();
             placeSlides(0);
+        }
+
+        function resize() {
+            if (!visible) return;
+
+            fit();
+            // Lampa меняет размер своего шрифта чуть позже, чем меняется окно
+            clearTimeout(timers.resize);
+            timers.resize = setTimeout(fit, 300);
         }
 
         function reveal() {
