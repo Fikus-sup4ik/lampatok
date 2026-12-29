@@ -73,7 +73,8 @@ export async function readAuthors() {
  */
 export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
     const now = Math.floor(Date.now() / 1000);
-    const updated = (id) => old.authors[id]?.updated ?? 0;
+    // В первых лентах у авторов нет своего времени, тогда считаем по времени всей ленты
+    const updated = (id) => (old.authors[id] ? old.authors[id].updated ?? old.updated : 0);
     const queue = [...new Set(ids)].sort((a, b) => updated(a) - updated(b));
     const authors = {};
     const clips = [];
@@ -85,7 +86,7 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
         errors.push(`@${id}: ${reason}${kept ? ', ролики взяты из прошлой ленты' : ''}`);
         if (!kept) return;
 
-        authors[id] = old.authors[id];
+        authors[id] = { ...old.authors[id], updated: updated(id) };
         clips.push(...old.clips.filter((clip) => clip.author === id));
     }
 
