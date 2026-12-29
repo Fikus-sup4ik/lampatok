@@ -25,7 +25,9 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
-      - run: node feed.mjs "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/feed.json"
+      # Ветку feed присылает домашний компьютер (home.mjs). Если её нет, лента соберётся и без неё
+      - run: git fetch --depth 1 origin feed && git show FETCH_HEAD:feed.json > "$RUNNER_TEMP/home.json" || true
+      - run: node feed.mjs "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/feed.json" "$RUNNER_TEMP/home.json"
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist

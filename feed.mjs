@@ -2,7 +2,7 @@
 // Читает официальную страницу-встраивание TikTok (tiktok.com/embed/@автор):
 // там лежат последние 8–13 роликов автора вместе с обложками и ссылками на mp4.
 //
-//   node feed.mjs [адрес прошлой ленты]    собрать dist/ (плагин + feed.json) для размещения на хостинге
+//   node feed.mjs [прошлые ленты, адреса или файлы]    собрать dist/ (плагин + feed.json) для размещения на хостинге
 
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -14,6 +14,8 @@ const PARALLEL = 6;
 const MIN_CLIPS = 20;
 // Ссылки TikTok живут двое суток: ролики из прошлой ленты берём, пока им меньше полутора
 const KEEP = 36 * 3600;
+// Кого обновляли недавно, про тех TikTok не спрашиваем
+const FRESH = 5 * 3600;
 
 class TooOften extends Error {}
 
@@ -75,20 +77,25 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
     const now = Math.floor(Date.now() / 1000);
     // В первых лентах у авторов нет своего времени, тогда считаем по времени всей ленты
     const updated = (id) => (old.authors[id] ? old.authors[id].updated ?? old.updated : 0);
-    const queue = [...new Set(ids)].sort((a, b) => updated(a) - updated(b));
+    const all = [...new Set(ids)];
+    const queue = all.filter((id) => now - updated(id) >= FRESH).sort((a, b) => updated(a) - updated(b));
     const authors = {};
     const clips = [];
     const errors = [];
+
+    function keep(id) {
+        authors[id] = { ...old.authors[id], updated: updated(id) };
+        clips.push(...old.clips.filter((clip) => clip.author === id));
+    }
 
     function skip(id, reason) {
         const kept = now - updated(id) < KEEP;
 
         errors.push(`@${id}: ${reason}${kept ? ', ролики взяты из прошлой ленты' : ''}`);
-        if (!kept) return;
-
-        authors[id] = { ...old.authors[id], updated: updated(id) };
-        clips.push(...old.clips.filter((clip) => clip.author === id));
+        if (kept) keep(id);
     }
+
+    all.filter((id) => !queue.includes(id)).forEach(keep);
 
     await Promise.all(Array.from({ length: PARALLEL }, async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
@@ -109,18 +116,38 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
     return { feed: { version: 1, updated: now, authors, clips }, errors };
 }
 
-async function readOld(url) {
+async function readOld(source) {
     try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-        if (response.ok) return await response.json();
-        console.warn(`прошлой ленты нет: ${response.status}`);
+        if (!/^https?:/.test(source)) return JSON.parse(await readFile(source, 'utf8'));
+
+        const response = await fetch(source, { signal: AbortSignal.timeout(20_000) });
+        if (!response.ok) throw new Error(`ответ ${response.status}`);
+        return await response.json();
     } catch (error) {
-        console.warn(`прошлая лента не открылась: ${error.message}`);
+        console.warn(`прошлая лента ${source} не открылась: ${error.message}`);
+        return null;
     }
 }
 
+/** Складывает прошлые ленты: каждого автора берём оттуда, где он свежее */
+export function mergeFeeds(feeds) {
+    const merged = { authors: {}, clips: [] };
+
+    for (const feed of feeds.filter(Boolean)) {
+        for (const [id, author] of Object.entries(feed.authors)) {
+            const updated = author.updated ?? feed.updated;
+            if (updated <= (merged.authors[id]?.updated ?? 0)) continue;
+
+            merged.authors[id] = { ...author, updated };
+            merged.clips = merged.clips.filter((clip) => clip.author !== id).concat(feed.clips.filter((clip) => clip.author === id));
+        }
+    }
+
+    return merged;
+}
+
 async function main() {
-    const old = process.argv[2] ? await readOld(process.argv[2]) : undefined;
+    const old = mergeFeeds(await Promise.all(process.argv.slice(2).map(readOld)));
     const { feed, errors } = await buildFeed(await readAuthors(), old);
 
     errors.forEach((line) => console.warn('пропущен', line));

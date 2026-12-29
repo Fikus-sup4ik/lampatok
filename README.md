@@ -59,6 +59,7 @@ node server.mjs
 
 - `lampatok.js`: сам плагин
 - `feed.mjs`: собирает ленту, `node feed.mjs` складывает готовое в `dist/`
+- `home.mjs`: собирает ленту на домашнем компьютере и отправляет на GitHub, ему TikTok отдаёт всех авторов. Удобно запускать по расписанию
 - `server.mjs`: Lampa с плагином на своём компьютере
 - `authors.json`: авторы
 - `.github/workflows/feed.yml`: обновление ленты на GitHub
