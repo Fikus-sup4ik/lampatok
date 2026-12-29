@@ -80,6 +80,8 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
     const updated = (id) => (old.authors[id] ? old.authors[id].updated ?? old.updated : 0);
     const all = [...new Set(ids)];
     const queue = all.filter((id) => now - updated(id) >= FRESH).sort((a, b) => updated(a) - updated(b));
+    // Комментарии читает только домашний компьютер, при обновлении на GitHub их не теряем
+    const said = new Map(old.clips.filter((clip) => clip.said).map((clip) => [clip.id, clip.said]));
     const authors = {};
     const clips = [];
     const errors = [];
@@ -103,7 +105,7 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
             try {
                 const found = await loadAuthor(id);
                 authors[found.author.id] = { name: found.author.name, avatar: found.author.avatar, updated: now };
-                clips.push(...found.clips);
+                clips.push(...found.clips.map((clip) => (said.has(clip.id) ? { ...clip, said: said.get(clip.id) } : clip)));
             } catch (error) {
                 skip(id, error.message);
                 // Дальше спрашивать бесполезно: откажут и остальным

@@ -155,7 +155,12 @@
                         original: String(clip.film.original || ''),
                         year: parseInt(clip.film.year, 10) || 0,
                         kind: clip.film.kind === 'tv' ? 'tv' : 'movie'
-                    } : null
+                    } : null,
+                    said: (Array.isArray(clip.said) ? clip.said : []).slice(0, 3).filter(function (guess) {
+                        return guess && guess.title;
+                    }).map(function (guess) {
+                        return { title: String(guess.title), year: parseInt(guess.year, 10) || 0 };
+                    })
                 });
             });
 
@@ -561,11 +566,16 @@
 
         /** done(фильм или null, название для поиска вручную) */
         function find(clip, done) {
-            var guesses = clip.film ? filmGuesses(clip.film) : guessTitles(clip.text);
+            var guesses = clip.film ? filmGuesses(clip.film) : guessTitles(clip.text).slice(0, 3);
             var hint = guesses.length && guesses[0].weight ? guesses[0].title : '';
 
+            // Подпись надёжнее комментариев. Без года зрителям верим, только если фильм известный
+            if (!clip.film) guesses = guesses.concat((clip.said || []).map(function (said) {
+                return { title: said.title, year: said.year, weight: said.year ? 3 : 0 };
+            }));
+
             (function next(index) {
-                if (index >= Math.min(guesses.length, 3)) return done(null, hint);
+                if (index >= guesses.length) return done(null, hint);
 
                 check(guesses[index], function (film) {
                     if (film) done(film, film.title);
