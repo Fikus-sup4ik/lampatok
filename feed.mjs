@@ -13,6 +13,8 @@ const STATE = /<script id="__FRONTITY_CONNECT_STATE__"[^>]*>([\s\S]*?)<\/script>
 const PARALLEL = 6;
 const MIN_CLIPS = 20;
 
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
 /** Достаёт автора и его ролики из HTML страницы-встраивания. */
 export function parseEmbed(html) {
     const state = STATE.exec(html);
@@ -43,41 +45,55 @@ export function parseEmbed(html) {
     };
 }
 
-async function loadAuthor(id, attempts = 2) {
+async function loadAuthor(id, deadline, attempts = 2) {
     try {
         const response = await fetch(`https://www.tiktok.com/embed/@${encodeURIComponent(id)}`, {
             headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36' },
             signal: AbortSignal.timeout(20_000),
         });
-        if (!response.ok) throw new Error(`TikTok ответил ${response.status}`);
 
-        return parseEmbed(await response.text());
+        if (response.status !== 429) {
+            if (!response.ok) throw new Error(`TikTok ответил ${response.status}`);
+            return parseEmbed(await response.text());
+        }
     } catch (error) {
-        if (attempts > 1) return loadAuthor(id, attempts - 1);
+        if (attempts > 1) return loadAuthor(id, deadline, attempts - 1);
         throw error;
     }
+
+    // 429: спрашиваем слишком часто. Пережидаем, пока есть время, иначе пропускаем автора
+    if (Date.now() > deadline) throw new Error('TikTok ответил 429');
+
+    await sleep(30_000);
+    return loadAuthor(id, deadline, attempts);
 }
 
 export async function readAuthors() {
     return JSON.parse(await readFile(new URL('authors.json', HERE), 'utf8'));
 }
 
-/** Собирает ленту. Недоступные авторы пропускаются и попадают в errors. */
-export async function buildFeed(ids) {
+/**
+ * Собирает ленту. Недоступные авторы пропускаются и попадают в errors.
+ * slow: спрашивать по одному и пережидать отказы. Так собирает хостинг, где ленту никто не ждёт у экрана.
+ */
+export async function buildFeed(ids, slow = false) {
+    const deadline = slow ? Date.now() + 8 * 60_000 : 0;
     const queue = [...new Set(ids)];
     const authors = {};
     const clips = [];
     const errors = [];
 
-    await Promise.all(Array.from({ length: PARALLEL }, async () => {
+    await Promise.all(Array.from({ length: slow ? 1 : PARALLEL }, async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
             try {
-                const found = await loadAuthor(id);
+                const found = await loadAuthor(id, deadline);
                 authors[found.author.id] = { name: found.author.name, avatar: found.author.avatar };
                 clips.push(...found.clips);
             } catch (error) {
                 errors.push(`@${id}: ${error.message}`);
             }
+
+            if (slow) await sleep(3_000);
         }
     }));
 
@@ -87,7 +103,9 @@ export async function buildFeed(ids) {
 }
 
 async function main() {
-    const { feed, errors } = await buildFeed(await readAuthors());
+    console.log('Собираю ленту, это займёт пару минут');
+
+    const { feed, errors } = await buildFeed(await readAuthors(), true);
 
     errors.forEach((line) => console.warn('пропущен', line));
     // Пустую ленту не публикуем: пусть на хостинге останется прошлая рабочая
