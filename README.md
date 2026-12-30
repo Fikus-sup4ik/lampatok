@@ -63,5 +63,6 @@ node server.mjs
 - `comments.mjs`: ищет названия в комментариях под роликом, если автор его не написал
 - `titles.json`: названия фильмов для роликов, где автор их не написал, `titles.mjs` добавляет их в ленту
 - `server.mjs`: Lampa с плагином на своём компьютере
-- `authors.json`: авторы
+- `authors.json`: авторы TikTok
+- `youtube.json`: каналы YouTube, `youtube.mjs` берёт их Shorts
 - `.github/workflows/feed.yml`: обновление ленты на GitHub

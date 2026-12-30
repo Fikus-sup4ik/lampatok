@@ -8,6 +8,7 @@ import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addTitles } from './titles.mjs';
+import { loadChannel } from './youtube.mjs';
 
 const HERE = new URL('./', import.meta.url);
 const STATE = /<script id="__FRONTITY_CONNECT_STATE__"[^>]*>([\s\S]*?)<\/script>/;
@@ -74,7 +75,7 @@ export async function readAuthors() {
  * Собирает ленту. Кого TikTok не отдал, те попадают в errors, а их ролики берутся из прошлой ленты old.
  * Серверу GitHub TikTok отдаёт за раз не всех, поэтому первыми спрашиваем тех, кого не обновляли дольше.
  */
-export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
+export async function buildFeed(ids, old = { authors: {}, clips: [] }, load = loadAuthor) {
     const now = Math.floor(Date.now() / 1000);
     // В первых лентах у авторов нет своего времени, тогда считаем по времени всей ленты
     const updated = (id) => (old.authors[id] ? old.authors[id].updated ?? old.updated : 0);
@@ -103,7 +104,7 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
     await Promise.all(Array.from({ length: PARALLEL }, async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
             try {
-                const found = await loadAuthor(id);
+                const found = await load(id);
                 authors[found.author.id] = { name: found.author.name, avatar: found.author.avatar, updated: now };
                 clips.push(...found.clips.map((clip) => (said.has(clip.id) ? { ...clip, said: said.get(clip.id) } : clip)));
             } catch (error) {
@@ -114,9 +115,29 @@ export async function buildFeed(ids, old = { authors: {}, clips: [] }) {
         }
     }));
 
-    clips.sort((a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : -1));
+    clips.sort((a, b) => born(b) - born(a));
 
     return { feed: { version: 1, updated: now, authors, clips }, errors };
+}
+
+/** Когда вышел ролик. У TikTok время зашито в номер, у YouTube лежит рядом */
+function born(clip) {
+    return clip.time ?? Number(clip.id) / 2 ** 32;
+}
+
+/** Вся лента: TikTok и YouTube. Отказ одного сайта второму не мешает */
+export async function buildAll(old) {
+    const channels = JSON.parse(await readFile(new URL('youtube.json', HERE), 'utf8')).map((name) => `yt-${name}`);
+    const [tiktok, youtube] = await Promise.all([buildFeed(await readAuthors(), old), buildFeed(channels, old, loadChannel)]);
+
+    return {
+        feed: {
+            ...tiktok.feed,
+            authors: { ...tiktok.feed.authors, ...youtube.feed.authors },
+            clips: [...tiktok.feed.clips, ...youtube.feed.clips].sort((a, b) => born(b) - born(a)),
+        },
+        errors: [...tiktok.errors, ...youtube.errors],
+    };
 }
 
 async function readOld(source) {
@@ -151,7 +172,7 @@ export function mergeFeeds(feeds) {
 
 async function main() {
     const old = mergeFeeds(await Promise.all(process.argv.slice(2).map(readOld)));
-    const { feed, errors } = await buildFeed(await readAuthors(), old);
+    const { feed, errors } = await buildAll(old);
     await addTitles(feed);
 
     errors.forEach((line) => console.warn('пропущен', line));

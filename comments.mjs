@@ -104,7 +104,7 @@ async function load(id) {
 
 /** Дописывает роликам без узнанного фильма названия из комментариев. Не вышло — лента остаётся как была */
 export async function addComments(feed) {
-    const queue = feed.clips.filter((clip) => !clip.film);
+    const queue = feed.clips.filter((clip) => !clip.film && /^\d+$/.test(clip.id));
     const until = Date.now() + TIME;
     let failures = 0;
 

@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { buildFeed, readAuthors } from './feed.mjs';
+import { buildAll } from './feed.mjs';
 import { addComments } from './comments.mjs';
 import { addTitles } from './titles.mjs';
 
@@ -37,7 +37,7 @@ async function send(feed) {
 }
 
 try {
-    const { feed, errors } = await buildFeed(await readAuthors());
+    const { feed, errors } = await buildAll();
     if (feed.clips.length < MIN_CLIPS) throw new Error(`роликов всего ${feed.clips.length}: ${errors[0] ?? ''}`);
 
     const said = await send(feed);

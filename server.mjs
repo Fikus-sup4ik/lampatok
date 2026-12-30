@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
-import { buildFeed, readAuthors } from './feed.mjs';
+import { buildAll } from './feed.mjs';
 import { addComments } from './comments.mjs';
 import { addTitles } from './titles.mjs';
 
@@ -40,13 +40,15 @@ function freshFeed() {
 }
 
 async function collect() {
-    const result = await buildFeed(await readAuthors());
+    const result = await buildAll();
 
     result.errors.forEach((line) => console.warn('пропущен', line));
     await addTitles(result.feed);
-    await addComments(result.feed);
-    if (!result.feed.clips.length) throw new Error('TikTok не отдал ни одного ролика');
+    if (!result.feed.clips.length) throw new Error('не пришло ни одного ролика');
     console.log(`лента: ${result.feed.clips.length} роликов`);
+
+    // Комментарии читаются долго, поэтому лента их не ждёт: названия оттуда появятся при следующем открытии
+    addComments(result.feed).then(() => { if (feed) feed.body = Promise.resolve(JSON.stringify(result.feed)); });
 
     return JSON.stringify(result.feed);
 }

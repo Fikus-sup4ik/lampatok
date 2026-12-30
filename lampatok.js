@@ -1,5 +1,5 @@
 /**
- * Lampa Tok: лента коротких вертикальных роликов в Lampa. Сцены из фильмов и сериалов, источник роликов TikTok.
+ * Lampa Tok: лента коротких вертикальных роликов в Lampa. Сцены из фильмов и сериалов, источники: TikTok и YouTube Shorts.
  *
  * Один файл без сборки, ES5 и простой CSS: плагин должен работать и на телевизорах с Chrome 38.
  * Какие ролики показывать, описано в feed.json. Его собирает feed.mjs и кладёт рядом с этим файлом.
@@ -130,17 +130,24 @@
             return /^https?:\/\//.test(url || '') ? url : '';
         }
 
+        function youtubeId(clip) {
+            return String(clip.id).indexOf('yt-') === 0 ? String(clip.id).slice(3) : '';
+        }
+
         function parse(data) {
             var authors = (data && data.authors) || {};
             var clips = [];
 
             ((data && data.clips) || []).forEach(function (clip) {
-                if (!clip || !/^\d+$/.test(clip.id) || !clip.author || !(clip.width > 0) || !(clip.height > 0)) return;
+                if (!clip || !/^(?:\d+|yt-[\w-]{11})$/.test(clip.id) || !clip.author || !(clip.width > 0) || !(clip.height > 0)) return;
 
                 var author = authors[clip.author] || {};
 
                 clips.push({
                     id: String(clip.id),
+                    youtube: youtubeId(clip),
+                    // У TikTok время выхода зашито в номер ролика
+                    time: parseInt(clip.time, 10) || Math.floor(Number(clip.id) / 4294967296) || 0,
                     author: String(clip.author),
                     name: String(author.name || clip.author),
                     avatar: link(author.avatar),
@@ -248,13 +255,6 @@
         return result;
     }
 
-    /** Номера роликов TikTok растут со временем. Для Number они велики, сравниваем как строки */
-    function newer(a, b) {
-        if (a.id.length !== b.id.length) return b.id.length - a.id.length;
-
-        return a.id === b.id ? 0 : a.id < b.id ? 1 : -1;
-    }
-
     /** Расставляет по выбранному порядку, но один автор по возможности не идёт два раза подряд */
     function arrange(clips) {
         var order = Lampa.Storage.field(ID + '_order');
@@ -262,7 +262,7 @@
         if (order === 'mixed') return shuffle(clips);
 
         var rest = clips.slice().sort(function (a, b) {
-            return (order === 'new' ? 0 : b.views - a.views) || newer(a, b);
+            return (order === 'new' ? 0 : b.views - a.views) || b.time - a.time;
         });
         var result = [];
 
@@ -653,11 +653,186 @@
                 tag.setAttribute('disableremoteplayback', '');
                 tag.preload = 'auto';
 
-                return { tag: tag, clip: null, broken: false, owner: null };
+                // tag: что играет сейчас, <video> или плеер YouTube
+                return { tag: tag, video: tag, frame: null, clip: null, broken: false, owner: null };
             });
         }
 
         return slots;
+    }
+
+    /** Официальный плеер YouTube. Библиотеку грузим, только когда дошло до первого такого ролика */
+    var youtube = { asked: false, dead: false };
+
+    function withYoutube(ok, fail) {
+        var tries = 0;
+
+        if (!youtube.asked && !(window.YT && window.YT.Player)) {
+            var script = el('script', '', document.head);
+
+            youtube.asked = true;
+            script.onerror = function () {
+                youtube.dead = true;
+            };
+            script.src = 'https://www.youtube.com/iframe_api';
+        }
+
+        // Lampa могла сама уже загружать эту библиотеку, поэтому её общий обработчик готовности не трогаем
+        (function check() {
+            if (window.YT && window.YT.Player) return ok();
+            if (youtube.dead || tries++ > 100) {
+                youtube.dead = youtube.asked = false;
+                return fail();
+            }
+
+            setTimeout(check, 100);
+        })();
+    }
+
+    /** Плеер YouTube, который для Player ведёт себя как тег <video> */
+    function makeFrame() {
+        var node = el('div', 'ltok__video');
+        var turn = 0;           // номер открытого ролика: ответы от прошлых пропускаем
+        var api = null;
+        var ready = false;
+        var state = -1;
+        var wanted = false;
+        var muted = false;
+        var clock = 0;
+        var denied = 0;
+        var halted = 0;
+
+        function tell(name) {
+            if (node[name]) node[name]();
+        }
+
+        function applySound() {
+            if (ready) api[muted ? 'mute' : 'unMute']();
+        }
+
+        function start() {
+            clearTimeout(denied);
+            if (!ready || !wanted) return;
+
+            api.playVideo();
+            // О запрете автозапуска старые версии плеера не сообщают, он просто молчит
+            denied = setTimeout(function () {
+                if (wanted && (state === -1 || state === 5)) tell('onblocked');
+            }, 3500);
+        }
+
+        function property(name, get, set) {
+            Object.defineProperty(node, name, { configurable: true, get: get, set: set || function () {} });
+        }
+
+        property('paused', function () {
+            return state !== 1 && state !== 3;
+        });
+        property('ended', function () {
+            return state === 0;
+        });
+        property('readyState', function () {
+            return ready ? 4 : 0;
+        });
+        property('duration', function () {
+            return (ready && api.getDuration()) || 0;
+        });
+        property('currentTime', function () {
+            return (ready && api.getCurrentTime()) || 0;
+        }, function (time) {
+            if (ready) api.seekTo(time, true);
+        });
+        property('muted', function () {
+            return muted;
+        }, function (value) {
+            muted = Boolean(value);
+            applySound();
+        });
+
+        node.play = function () {
+            wanted = true;
+            start();
+        };
+
+        node.pause = function () {
+            wanted = false;
+            clearTimeout(denied);
+            if (ready) api.pauseVideo();
+        };
+
+        node.open = function (id) {
+            var now = ++turn;
+            var place = el('div', '', node);
+
+            withYoutube(function () {
+                if (now !== turn) return;
+
+                var options = { autoplay: 0, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, modestbranding: 1, playsinline: 1, rel: 0 };
+
+                if (/^https?:/.test(location.origin || '')) options.origin = location.origin;
+
+                api = new window.YT.Player(place, {
+                    width: '100%',
+                    height: '100%',
+                    videoId: id,
+                    playerVars: options,
+                    events: {
+                        onReady: function () {
+                            if (now !== turn) return;
+
+                            ready = true;
+                            applySound();
+                            tell('onloadedmetadata');
+                            start();
+                        },
+                        onStateChange: function (event) {
+                            if (now !== turn) return;
+
+                            state = event.data;
+                            if (state === 1) tell('onplaying');
+                            if (state === 3) tell('onwaiting');
+                            // При перемотке плеер на миг сообщает о паузе, настоящая длится дольше
+                            clearTimeout(halted);
+                            if (state === 2) halted = setTimeout(function () {
+                                if (wanted && state === 2) tell('onpause');
+                            }, 800);
+                            if (state === 0) tell('onended');
+                        },
+                        onAutoplayBlocked: function () {
+                            if (now !== turn || !wanted) return;
+
+                            clearTimeout(denied);
+                            tell('onblocked');
+                        },
+                        onError: function () {
+                            if (now === turn) tell('onerror');
+                        }
+                    }
+                });
+            }, function () {
+                if (now === turn) tell('onerror');
+            });
+
+            clock = setInterval(function () {
+                if (state === 1) tell('ontimeupdate');
+            }, 250);
+        };
+
+        node.close = function () {
+            turn++;
+            wanted = ready = false;
+            state = -1;
+            clearTimeout(denied);
+            clearTimeout(halted);
+            clearInterval(clock);
+
+            if (api && api.destroy) api.destroy();
+
+            api = null;
+            node.innerHTML = '';
+        };
+
+        return node;
     }
 
     function unlockVideoTags() {
@@ -741,6 +916,9 @@
                     on.pause();
                 }
             };
+            tag.onblocked = function () {
+                if (some === slot && wanted) refused();
+            };
             tag.onerror = function () {
                 some.broken = true;
                 if (some === slot) broken();
@@ -751,9 +929,10 @@
             var tag = some.tag;
 
             tag.onloadedmetadata = tag.onplaying = tag.ontimeupdate = tag.onwaiting = null;
-            tag.onended = tag.onpause = tag.onerror = null;
+            tag.onended = tag.onpause = tag.onerror = tag.onblocked = null;
 
-            if (some.clip) {
+            if (tag.close) tag.close();
+            else if (some.clip) {
                 tag.pause();
                 tag.removeAttribute('src');
                 tag.load();              // без этого телевизор держит декодер занятым
@@ -762,6 +941,7 @@
             tag.className = 'ltok__video';
             if (tag.parentNode) tag.parentNode.removeChild(tag);
 
+            some.tag = some.video;
             some.clip = null;
             some.broken = false;
             some.owner = null;
@@ -771,9 +951,13 @@
             unload(some);
             some.clip = nextClip;
             some.owner = self;
+            if (nextClip.youtube) some.tag = some.frame = some.frame || makeFrame();
             nextBox.appendChild(some.tag);
             bind(some);
             some.tag.muted = sound.off || sound.blocked;
+
+            if (nextClip.youtube) return some.tag.open(nextClip.youtube);
+
             some.tag.src = nextClip.src;
             some.tag.load();
         }
@@ -796,15 +980,20 @@
                 attempt['catch'](function (error) {
                     if (current !== slot || !wanted || !error || error.name !== 'NotAllowedError') return;
 
-                    if (tag.muted) {
-                        self.pause();
-                        on.pause();
-                    } else {
-                        sound.blocked = true;
-                        on.sound();
-                        run();
-                    }
+                    refused();
                 });
+            }
+        }
+
+        /** Без касания звук запрещён: играем молча, а если нельзя и так, ждём зрителя */
+        function refused() {
+            if (slot.tag.muted) {
+                self.pause();
+                on.pause();
+            } else {
+                sound.blocked = true;
+                on.sound();
+                run();
             }
         }
 
@@ -1387,7 +1576,7 @@
         function onFail() {
             // Ссылки TikTok живут двое суток, поэтому в сохранённых мёртвый ролик обычное дело: его можно открыть в TikTok
             if (options.mode === 'saved') {
-                return showNote(t('dead_title'), t('dead_text'), t('original'), function () {
+                return showNote(t('dead_title'), t('dead_text'), originalLabel(current().clip), function () {
                     openOriginal(current().clip);
                 }, true);
             }
@@ -1527,7 +1716,7 @@
             } });
 
             items.push({ title: t(sound.off || sound.blocked ? 'sound_on' : 'sound_off'), run: toggleSound });
-            items.push({ title: t('original'), run: function () {
+            items.push({ title: originalLabel(clip), run: function () {
                 openOriginal(clip);
             } });
             items.push({
@@ -1589,8 +1778,12 @@
             else showEmpty();
         }
 
+        function originalLabel(clip) {
+            return t(clip.youtube ? 'original_youtube' : 'original');
+        }
+
         function openOriginal(clip) {
-            var url = 'https://www.tiktok.com/@' + encodeURIComponent(clip.author) + '/video/' + clip.id;
+            var url = clip.youtube ? 'https://www.youtube.com/shorts/' + clip.youtube : 'https://www.tiktok.com/@' + encodeURIComponent(clip.author) + '/video/' + clip.id;
 
             if (!remote) {
                 pause();
@@ -1607,7 +1800,7 @@
             el('div', 'ltok-code__text', body).textContent = t('scan');
 
             Lampa.Modal.open({
-                title: t('original'),
+                title: originalLabel(clip),
                 html: window.$(body),
                 size: 'small',
                 onBack: function () {
@@ -2058,6 +2251,7 @@
         function choose(feed) {
             var clips = feed ? feed.clips : [];
             var hidden = recallList('hidden');
+            var source = Lampa.Storage.field(ID + '_source');
 
             if (object.mode === 'saved') {
                 // Ссылки в сохранённых стареют: если ролик есть в свежей ленте, берём его оттуда
@@ -2075,7 +2269,7 @@
             }
 
             return mix(clips.filter(function (clip) {
-                return hidden.indexOf(clip.author) < 0;
+                return hidden.indexOf(clip.author) < 0 && (source === 'all' || (source === 'youtube') === Boolean(clip.youtube));
             }));
         }
 
@@ -2275,6 +2469,11 @@
         });
         Lampa.SettingsApi.addParam({
             component: ID,
+            param: { name: ID + '_source', type: 'select', values: { all: t('source_all'), tiktok: 'TikTok', youtube: 'YouTube Shorts' }, 'default': 'all' },
+            field: { name: t('set_source') }
+        });
+        Lampa.SettingsApi.addParam({
+            component: ID,
             param: { name: ID + '_show', type: 'select', values: { known: t('show_known'), all: t('show_all') }, 'default': 'known' },
             field: { name: t('set_show'), description: t('set_show_about') }
         });
@@ -2322,7 +2521,8 @@
             sound_on: ['Включить звук', 'Увімкнути звук', 'Turn sound on'],
             sound_off: ['Выключить звук', 'Вимкнути звук', 'Turn sound off'],
             original: ['Открыть в TikTok', 'Відкрити в TikTok', 'Open in TikTok'],
-            scan: ['Наведите камеру телефона, ролик откроется в TikTok', 'Наведіть камеру телефона, ролик відкриється в TikTok', 'Point your phone camera at the code to open the clip in TikTok'],
+            original_youtube: ['Открыть в YouTube', 'Відкрити в YouTube', 'Open in YouTube'],
+            scan: ['Наведите камеру телефона, ролик откроется на нём', 'Наведіть камеру телефона, ролик відкриється на ньому', 'Point your phone camera at the code to open the clip there'],
             repeat: ['Повторять ролик', 'Повторювати ролик', 'Repeat the clip'],
             hint_step: ['листать', 'гортати', 'next and previous'],
             hint_pause: ['пауза', 'пауза', 'pause'],
@@ -2331,9 +2531,9 @@
             feed_title: ['Лента не загрузилась', 'Стрічка не завантажилась', 'The feed did not load'],
             feed_text: ['Проверьте интернет и адрес ленты в настройках Lampa Tok.', 'Перевірте інтернет і адресу стрічки в налаштуваннях Lampa Tok.', 'Check your connection and the feed address in Lampa Tok settings.'],
             tiktok_title: ['Ролики не открываются', 'Ролики не відкриваються', 'The clips will not play'],
-            tiktok_text: ['Проверьте, работает ли TikTok в вашей сети. Если работает, значит, лента давно не обновлялась.', 'Перевірте, чи працює TikTok у вашій мережі. Якщо працює, отже, стрічка давно не оновлювалась.', 'Check that TikTok works on your network. If it does, the feed has not been updated for a while.'],
+            tiktok_text: ['Проверьте, работают ли TikTok и YouTube в вашей сети. Если работают, значит, лента давно не обновлялась.', 'Перевірте, чи працюють TikTok і YouTube у вашій мережі. Якщо працюють, отже, стрічка давно не оновлювалась.', 'Check that TikTok and YouTube work on your network. If they do, the feed has not been updated for a while.'],
             dead_title: ['Ролик не открылся', 'Ролик не відкрився', 'This clip did not open'],
-            dead_text: ['Ссылка на него устарела. В TikTok он всё ещё может быть.', 'Посилання на нього застаріло. У TikTok він усе ще може бути.', 'Its link has expired. It may still be on TikTok.'],
+            dead_text: ['Ссылка на него устарела. На самом сайте он ещё может быть.', 'Посилання на нього застаріло. На самому сайті він ще може бути.', 'Its link has expired. It may still be on the original site.'],
             empty_title: ['Все авторы скрыты', 'Усіх авторів приховано', 'All authors are hidden'],
             empty_text: ['Включите хотя бы одного в настройках Lampa Tok.', 'Увімкніть хоча б одного в налаштуваннях Lampa Tok.', 'Turn at least one back on in Lampa Tok settings.'],
             empty_saved_title: ['Здесь пока пусто', 'Тут поки порожньо', 'Nothing here yet'],
@@ -2346,6 +2546,8 @@
             order_popular: ['Сначала популярные', 'Спочатку популярні', 'Most popular first'],
             order_new: ['Сначала новые', 'Спочатку нові', 'Newest first'],
             order_mixed: ['Вперемешку', 'Упереміш', 'Shuffled'],
+            set_source: ['Откуда ролики', 'Звідки ролики', 'Where clips come from'],
+            source_all: ['TikTok и YouTube Shorts', 'TikTok і YouTube Shorts', 'TikTok and YouTube Shorts'],
             set_show: ['Какие ролики показывать', 'Які ролики показувати', 'Clips to show'],
             set_show_about: ['Если автор не написал название фильма, карточки у ролика не будет', 'Якщо автор не написав назву фільму, картки біля ролика не буде', 'A clip has no film card when its author did not name the film'],
             show_known: ['Только с карточкой фильма', 'Лише з карткою фільму', 'Only with a film card'],
@@ -2388,6 +2590,7 @@
             '.ltok__cover,.ltok__video{' + fullSize + 'border:0;opacity:0}',
             '.ltok__cover{object-fit:cover}',
             '.ltok__video{object-fit:contain;pointer-events:none}',
+            '.ltok__video iframe{display:block;width:100%;height:100%;border:0;pointer-events:none}',
             '.ltok__video::-webkit-media-controls-start-playback-button{display:none!important}',
             '.ltok__cover--on,.ltok__video--on{opacity:1}',
             '.ltok__line{position:absolute;left:0;bottom:0;z-index:2;width:100%;height:.24em;overflow:hidden;background:rgba(255,255,255,.25)}',
